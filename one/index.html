@@ -1,0 +1,429 @@
+<!doctype html><html lang="he" dir="rtl"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex"><meta name="referrer" content="no-referrer"><title>ה-One Pager שלכם</title>
+<style>@font-face{font-family:Asst;src:url(b.ttf);font-weight:800}@font-face{font-family:Asst;src:url(r.ttf);font-weight:400}
+*{box-sizing:border-box;margin:0}body{font-family:Asst,Assistant,sans-serif;background:#0B1B33;color:#fff;min-height:100vh;padding:20px 16px 130px;text-align:center}h1{font-size:25px;font-weight:800;line-height:1.2}p{font-size:16px;color:#C6D3E6;margin-top:4px}
+#pg{display:block;width:100%;max-width:560px;margin:18px auto 0;border-radius:14px;box-shadow:0 18px 50px rgba(0,0,0,.5);background:#fff}
+.bar{position:fixed;left:0;right:0;bottom:0;padding:14px 16px calc(14px + env(safe-area-inset-bottom));background:linear-gradient(transparent,#0B1B33 28%);display:flex;gap:10px;justify-content:center}
+button,a.b{font:800 19px Asst,Assistant,sans-serif;border:0;border-radius:40px;padding:15px 22px;cursor:pointer;text-decoration:none;flex:1;max-width:300px}.m{background:#BECF0E;color:#0B1B33}.s{background:#1D3F6E;color:#fff;flex:0 0 auto}
+#er{display:none;max-width:420px;margin:90px auto;font-size:20px;line-height:1.5}[hidden]{display:none!important}</style></head><body>
+<div id="ok"><h1>ה-One Pager שלכם</h1><p id="who"></p><img id="pg" alt=""><div class="bar"><button class="m" id="dl">הורדת הדף</button><button class="s" id="im">תמונה</button></div></div>
+<div id="er"><h1>הדף לא נפתח</h1><p>סורקים שוב את ה-QR מהמסך, עד שכל הריבוע נמצא בתוך המצלמה.</p></div>
+<script>/* tiny-inflate, MIT, Devon Govett */ const INF = (() => {var TINF_OK = 0;
+var TINF_DATA_ERROR = -3;
+
+function Tree() {
+  this.table = new Uint16Array(16);   /* table of code length counts */
+  this.trans = new Uint16Array(288);  /* code -> symbol translation table */
+}
+
+function Data(source, dest) {
+  this.source = source;
+  this.sourceIndex = 0;
+  this.tag = 0;
+  this.bitcount = 0;
+  
+  this.dest = dest;
+  this.destLen = 0;
+  
+  this.ltree = new Tree();  /* dynamic length/symbol tree */
+  this.dtree = new Tree();  /* dynamic distance tree */
+}
+
+/* --------------------------------------------------- *
+ * -- uninitialized global data (static structures) -- *
+ * --------------------------------------------------- */
+
+var sltree = new Tree();
+var sdtree = new Tree();
+
+/* extra bits and base tables for length codes */
+var length_bits = new Uint8Array(30);
+var length_base = new Uint16Array(30);
+
+/* extra bits and base tables for distance codes */
+var dist_bits = new Uint8Array(30);
+var dist_base = new Uint16Array(30);
+
+/* special ordering of code length codes */
+var clcidx = new Uint8Array([
+  16, 17, 18, 0, 8, 7, 9, 6,
+  10, 5, 11, 4, 12, 3, 13, 2,
+  14, 1, 15
+]);
+
+/* used by tinf_decode_trees, avoids allocations every call */
+var code_tree = new Tree();
+var lengths = new Uint8Array(288 + 32);
+
+/* ----------------------- *
+ * -- utility functions -- *
+ * ----------------------- */
+
+/* build extra bits and base tables */
+function tinf_build_bits_base(bits, base, delta, first) {
+  var i, sum;
+
+  /* build bits table */
+  for (i = 0; i < delta; ++i) bits[i] = 0;
+  for (i = 0; i < 30 - delta; ++i) bits[i + delta] = i / delta | 0;
+
+  /* build base table */
+  for (sum = first, i = 0; i < 30; ++i) {
+    base[i] = sum;
+    sum += 1 << bits[i];
+  }
+}
+
+/* build the fixed huffman trees */
+function tinf_build_fixed_trees(lt, dt) {
+  var i;
+
+  /* build fixed length tree */
+  for (i = 0; i < 7; ++i) lt.table[i] = 0;
+
+  lt.table[7] = 24;
+  lt.table[8] = 152;
+  lt.table[9] = 112;
+
+  for (i = 0; i < 24; ++i) lt.trans[i] = 256 + i;
+  for (i = 0; i < 144; ++i) lt.trans[24 + i] = i;
+  for (i = 0; i < 8; ++i) lt.trans[24 + 144 + i] = 280 + i;
+  for (i = 0; i < 112; ++i) lt.trans[24 + 144 + 8 + i] = 144 + i;
+
+  /* build fixed distance tree */
+  for (i = 0; i < 5; ++i) dt.table[i] = 0;
+
+  dt.table[5] = 32;
+
+  for (i = 0; i < 32; ++i) dt.trans[i] = i;
+}
+
+/* given an array of code lengths, build a tree */
+var offs = new Uint16Array(16);
+
+function tinf_build_tree(t, lengths, off, num) {
+  var i, sum;
+
+  /* clear code length count table */
+  for (i = 0; i < 16; ++i) t.table[i] = 0;
+
+  /* scan symbol lengths, and sum code length counts */
+  for (i = 0; i < num; ++i) t.table[lengths[off + i]]++;
+
+  t.table[0] = 0;
+
+  /* compute offset table for distribution sort */
+  for (sum = 0, i = 0; i < 16; ++i) {
+    offs[i] = sum;
+    sum += t.table[i];
+  }
+
+  /* create code->symbol translation table (symbols sorted by code) */
+  for (i = 0; i < num; ++i) {
+    if (lengths[off + i]) t.trans[offs[lengths[off + i]]++] = i;
+  }
+}
+
+/* ---------------------- *
+ * -- decode functions -- *
+ * ---------------------- */
+
+/* get one bit from source stream */
+function tinf_getbit(d) {
+  /* check if tag is empty */
+  if (!d.bitcount--) {
+    /* load next tag */
+    d.tag = d.source[d.sourceIndex++];
+    d.bitcount = 7;
+  }
+
+  /* shift bit out of tag */
+  var bit = d.tag & 1;
+  d.tag >>>= 1;
+
+  return bit;
+}
+
+/* read a num bit value from a stream and add base */
+function tinf_read_bits(d, num, base) {
+  if (!num)
+    return base;
+
+  while (d.bitcount < 24) {
+    d.tag |= d.source[d.sourceIndex++] << d.bitcount;
+    d.bitcount += 8;
+  }
+
+  var val = d.tag & (0xffff >>> (16 - num));
+  d.tag >>>= num;
+  d.bitcount -= num;
+  return val + base;
+}
+
+/* given a data stream and a tree, decode a symbol */
+function tinf_decode_symbol(d, t) {
+  while (d.bitcount < 24) {
+    d.tag |= d.source[d.sourceIndex++] << d.bitcount;
+    d.bitcount += 8;
+  }
+  
+  var sum = 0, cur = 0, len = 0;
+  var tag = d.tag;
+
+  /* get more bits while code value is above sum */
+  do {
+    cur = 2 * cur + (tag & 1);
+    tag >>>= 1;
+    ++len;
+
+    sum += t.table[len];
+    cur -= t.table[len];
+  } while (cur >= 0);
+  
+  d.tag = tag;
+  d.bitcount -= len;
+
+  return t.trans[sum + cur];
+}
+
+/* given a data stream, decode dynamic trees from it */
+function tinf_decode_trees(d, lt, dt) {
+  var hlit, hdist, hclen;
+  var i, num, length;
+
+  /* get 5 bits HLIT (257-286) */
+  hlit = tinf_read_bits(d, 5, 257);
+
+  /* get 5 bits HDIST (1-32) */
+  hdist = tinf_read_bits(d, 5, 1);
+
+  /* get 4 bits HCLEN (4-19) */
+  hclen = tinf_read_bits(d, 4, 4);
+
+  for (i = 0; i < 19; ++i) lengths[i] = 0;
+
+  /* read code lengths for code length alphabet */
+  for (i = 0; i < hclen; ++i) {
+    /* get 3 bits code length (0-7) */
+    var clen = tinf_read_bits(d, 3, 0);
+    lengths[clcidx[i]] = clen;
+  }
+
+  /* build code length tree */
+  tinf_build_tree(code_tree, lengths, 0, 19);
+
+  /* decode code lengths for the dynamic trees */
+  for (num = 0; num < hlit + hdist;) {
+    var sym = tinf_decode_symbol(d, code_tree);
+
+    switch (sym) {
+      case 16:
+        /* copy previous code length 3-6 times (read 2 bits) */
+        var prev = lengths[num - 1];
+        for (length = tinf_read_bits(d, 2, 3); length; --length) {
+          lengths[num++] = prev;
+        }
+        break;
+      case 17:
+        /* repeat code length 0 for 3-10 times (read 3 bits) */
+        for (length = tinf_read_bits(d, 3, 3); length; --length) {
+          lengths[num++] = 0;
+        }
+        break;
+      case 18:
+        /* repeat code length 0 for 11-138 times (read 7 bits) */
+        for (length = tinf_read_bits(d, 7, 11); length; --length) {
+          lengths[num++] = 0;
+        }
+        break;
+      default:
+        /* values 0-15 represent the actual code lengths */
+        lengths[num++] = sym;
+        break;
+    }
+  }
+
+  /* build dynamic trees */
+  tinf_build_tree(lt, lengths, 0, hlit);
+  tinf_build_tree(dt, lengths, hlit, hdist);
+}
+
+/* ----------------------------- *
+ * -- block inflate functions -- *
+ * ----------------------------- */
+
+/* given a stream and two trees, inflate a block of data */
+function tinf_inflate_block_data(d, lt, dt) {
+  while (1) {
+    var sym = tinf_decode_symbol(d, lt);
+
+    /* check for end of block */
+    if (sym === 256) {
+      return TINF_OK;
+    }
+
+    if (sym < 256) {
+      d.dest[d.destLen++] = sym;
+    } else {
+      var length, dist, offs;
+      var i;
+
+      sym -= 257;
+
+      /* possibly get more bits from length code */
+      length = tinf_read_bits(d, length_bits[sym], length_base[sym]);
+
+      dist = tinf_decode_symbol(d, dt);
+
+      /* possibly get more bits from distance code */
+      offs = d.destLen - tinf_read_bits(d, dist_bits[dist], dist_base[dist]);
+
+      /* copy match */
+      for (i = offs; i < offs + length; ++i) {
+        d.dest[d.destLen++] = d.dest[i];
+      }
+    }
+  }
+}
+
+/* inflate an uncompressed block of data */
+function tinf_inflate_uncompressed_block(d) {
+  var length, invlength;
+  var i;
+  
+  /* unread from bitbuffer */
+  while (d.bitcount > 8) {
+    d.sourceIndex--;
+    d.bitcount -= 8;
+  }
+
+  /* get length */
+  length = d.source[d.sourceIndex + 1];
+  length = 256 * length + d.source[d.sourceIndex];
+
+  /* get one's complement of length */
+  invlength = d.source[d.sourceIndex + 3];
+  invlength = 256 * invlength + d.source[d.sourceIndex + 2];
+
+  /* check length */
+  if (length !== (~invlength & 0x0000ffff))
+    return TINF_DATA_ERROR;
+
+  d.sourceIndex += 4;
+
+  /* copy block */
+  for (i = length; i; --i)
+    d.dest[d.destLen++] = d.source[d.sourceIndex++];
+
+  /* make sure we start next block on a byte boundary */
+  d.bitcount = 0;
+
+  return TINF_OK;
+}
+
+/* inflate stream from source to dest */
+function tinf_uncompress(source, dest) {
+  var d = new Data(source, dest);
+  var bfinal, btype, res;
+
+  do {
+    /* read final block flag */
+    bfinal = tinf_getbit(d);
+
+    /* read block type (2 bits) */
+    btype = tinf_read_bits(d, 2, 0);
+
+    /* decompress block */
+    switch (btype) {
+      case 0:
+        /* decompress uncompressed block */
+        res = tinf_inflate_uncompressed_block(d);
+        break;
+      case 1:
+        /* decompress block with fixed huffman trees */
+        res = tinf_inflate_block_data(d, sltree, sdtree);
+        break;
+      case 2:
+        /* decompress block with dynamic huffman trees */
+        tinf_decode_trees(d, d.ltree, d.dtree);
+        res = tinf_inflate_block_data(d, d.ltree, d.dtree);
+        break;
+      default:
+        res = TINF_DATA_ERROR;
+    }
+
+    if (res !== TINF_OK)
+      throw new Error('Data error');
+
+  } while (!bfinal);
+
+  if (d.destLen < d.dest.length) {
+    if (typeof d.dest.slice === 'function')
+      return d.dest.slice(0, d.destLen);
+    else
+      return d.dest.subarray(0, d.destLen);
+  }
+  
+  return d.dest;
+}
+
+/* -------------------- *
+ * -- initialization -- *
+ * -------------------- */
+
+/* build fixed huffman trees */
+tinf_build_fixed_trees(sltree, sdtree);
+
+/* build extra bits and base tables */
+tinf_build_bits_base(length_bits, length_base, 4, 3);
+tinf_build_bits_base(dist_bits, dist_base, 2, 1);
+
+/* fix a special case */
+length_bits[28] = 0;
+length_base[28] = 258;
+
+return tinf_uncompress;
+})();</script>
+<script>
+// תוכן הדף נמצא כולו בקישור, אחרי ה-#. הדפדפן לא שולח את החלק הזה לשום שרת, ושום דבר לא נשמר
+const HE = 'אבגדהוזחטיךכלםמןנסעףפץצקרשת״׳–…';
+const dec = b => { let s = ''; for (let i = 0; i < b.length; i++) { const c = b[i]; if (c === 1) { s += String.fromCharCode(b[i + 1] << 8 | b[i + 2]); i += 2; } else s += c >= 128 ? HE[c - 128] || '' : String.fromCharCode(c); } return s; };
+const read = () => { const h = location.hash.slice(1), v = h[0]; if (v !== '1') throw 0; const r = atob(h.slice(1).replace(/-/g, '+').replace(/_/g, '/')), b = Uint8Array.from(r, c => c.charCodeAt(0)), n = b[0] << 8 | b[1], out = new Uint8Array(n); if (INF(b.subarray(2), out).length !== n) throw 0; const [g, brand, idea, hmw, who, face, prob, root, chg, keep, fix, step, team] = dec(out).split('\n'); const L = x => (x || '').split('\t').filter(Boolean);
+  return { g, brand, idea, hmw, who, face, prob, root, chg, keep: L(keep), fix: L(fix), step, team: L(team).map(x => { const [a, ...n] = x.split(':'); return { a, n: n.join(':') }; }) }; };
+const img = u => new Promise(r => { const i = new Image(); i.onload = () => r(i); i.onerror = () => r(null); i.src = u; });
+const W = 1240, H = 1754, M = 46, G = 26;
+function draw(d, P) { const c = document.createElement('canvas'); c.width = W; c.height = H; const x = c.getContext('2d'); x.textBaseline = 'alphabetic';
+  const font = (s, w = 800) => x.font = `${w} ${s}px Asst, Assistant, sans-serif`;
+  const wrap = (t, s, w, wt) => { font(s, wt); const o = []; let l = ''; String(t).split(/\s+/).forEach(q => { const n = l ? l + ' ' + q : q; if (l && x.measureText(n).width > w) { o.push(l); l = q; } else l = n; }); if (l) o.push(l); return o; };
+  const rr = (X, Y, w, h, r, f, st) => { x.beginPath(); x.moveTo(X + r, Y); x.arcTo(X + w, Y, X + w, Y + h, r); x.arcTo(X + w, Y + h, X, Y + h, r); x.arcTo(X, Y + h, X, Y, r); x.arcTo(X, Y, X + w, Y, r); x.closePath(); if (f) { x.fillStyle = f; x.fill(); } if (st) { x.strokeStyle = st; x.lineWidth = 5; x.stroke(); } };
+  const circ = (im, X, Y, r, ring) => { x.save(); x.beginPath(); x.arc(X, Y, r, 0, 7); x.fillStyle = '#17335F'; x.fill(); x.clip(); if (im) { const k = Math.max(2 * r / im.width, 2 * r / im.height); x.drawImage(im, X - im.width * k / 2, Y - im.height * k / 2, im.width * k, im.height * k); } x.restore(); if (ring) { x.beginPath(); x.arc(X, Y, r + 5, 0, 7); x.strokeStyle = ring; x.lineWidth = 6; x.stroke(); } };
+  // בלוק טקסט: רשימת שורות [טקסט, גודל, צבע, משקל, רווח מעל]
+  const blk = (items, w) => { let h = 0; const L = []; items.filter(q => q && q[0]).forEach(([t, s, col, wt = 800, gap = 0, bar], i) => { const ls = wrap(t, s, w - (bar ? 26 : 0), wt); h += i ? gap : 0; ls.forEach((l, k) => { h += s * 1.3; L.push({ l, s, col, wt, y: h - s * .32, bar: bar && { top: k === 0, n: ls.length } }); }); }); return { h, L }; };
+  const put = (b, R, Y) => { x.direction = 'rtl'; x.textAlign = 'right'; b.L.forEach(q => { font(q.s, q.wt); x.fillStyle = q.col; if (q.bar && q.bar.top) { x.fillStyle = '#BECF0E'; x.fillRect(R - 6, Y + q.y - q.s * .95, 6, q.s * 1.3 * q.bar.n - 4); x.fillStyle = q.col; } x.fillText(q.l, R - (q.bar ? 26 : 0), Y + q.y); }); };
+  const iw = W - 2 * M, half = (iw - G) / 2, pad = 40; let B;
+  const plan = f => { const o = []; const hero = blk([[d.brand || 'הרעיון שלנו', 30 * f, '#D9E84A'], [d.idea, 53 * f, '#fff', 800, 10 * f], [d.hmw, 28 * f, '#C6D3E6', 400, 22 * f, 1], [d.chg && 'מה שינינו: ' + d.chg, 28 * f, '#C6D3E6', 400, 16 * f, 1]], iw - 2 * 54); o.push({ k: 'hero', b: hero, h: hero.h + 190 * Math.min(1.15, f), g: 3 });
+    const fr = Math.min(130, 88 * f), one = !d.who || !d.prob, cw = one ? iw : half, who = d.who && blk([['בשביל מי', 28 * f, '#2A6FA8'], [d.who, 34 * f, '#14284B', 800, 6 * f]], cw - 2 * pad - 2 * fr - 34), pr = d.prob && blk([['הבעיה', 28 * f, '#C2453F'], [d.prob, 34 * f, '#14284B', 800, 6 * f], [d.root && 'השורש: ' + d.root, 26 * f, '#43536F', 400, 12 * f]], cw - 2 * pad);
+    if (who || pr) o.push({ k: 'row', who, pr, fr, cw, h: Math.max(who ? Math.max(who.h, 2 * fr) : 0, pr ? pr.h : 0) + 64 * f, g: 2 });
+    const kc = (d.keep.length ? 1 : 0) + (d.fix.length ? 1 : 0), fw = kc === 2 ? half : iw, li = (t, col, l) => l.length && blk([[t, 28 * f, col], ...l.map(v => ['•  ' + v, 30 * f, '#14284B', 800, 14 * f])], fw - 2 * pad), a = li('לשימור', '#66720A', d.keep), b = li('לשיפור', '#2A6FA8', d.fix); if (kc) o.push({ k: 'fb', a, b, fw, h: Math.max(a ? a.h : 0, b ? b.h : 0) + 60 * f, g: 1 });
+    if (d.step) { const s = blk([['הצעד שלנו מחר בבוקר', 28 * f, '#4A5206'], [d.step, 46 * f, '#14284B', 800, 6 * f]], iw - 2 * 54); o.push({ k: 'step', b: s, h: s.h + 66 * f, g: 1.4 }); } if (d.team.length) o.push({ k: 'team', h: 128, g: 0 }); return o; };
+  let f = 1.6; for (; f > .55; f -= .04) { B = plan(f); if (B.reduce((s, b) => s + b.h, 0) + G * (B.length - 1) + 2 * M <= H - 10) break; }
+  const free = H - 2 * M - G * (B.length - 1) - B.reduce((s, b) => s + b.h, 0), gs = B.reduce((s, b) => s + b.g, 0) || 1; let Y = M; x.fillStyle = '#fff'; x.fillRect(0, 0, W, H);
+  B.forEach(b => { const h = b.h + Math.max(0, free) * b.g / gs, R = W - M;
+    if (b.k === 'hero') { rr(M, Y, iw, h, 42, '#14284B'); x.save(); x.beginPath(); x.rect(M, Y, iw, h); x.clip(); x.beginPath(); x.arc(M + 40, Y + h + 20, 200, 0, 7); x.strokeStyle = 'rgba(190,207,14,.15)'; x.lineWidth = 56; x.stroke(); x.restore(); font(26); x.fillStyle = '#AFC0D8'; x.direction = 'rtl'; x.textAlign = 'right'; x.fillText('מרכז החדשנות' + (d.g ? ' · ' + d.g : ''), R - 54, Y + 74); if (P.logo) { const lh = 60; x.drawImage(P.logo, M + 54, Y + 36, P.logo.width * lh / P.logo.height, lh); } put(b.b, R - 54, Y + 100 + (h - 130 - b.b.h) / 2); }
+    if (b.k === 'row') { let r = R; if (b.who) { rr(r - b.cw, Y, b.cw, h, 36, '#F1F5FB'); circ(P.face, r - pad - b.fr, Y + h / 2, b.fr, '#BECF0E'); put(b.who, r - pad - 2 * b.fr - 34, Y + (h - b.who.h) / 2); r -= b.cw + G; } if (b.pr) { rr(r - b.cw, Y, b.cw, h, 36, '#F1F5FB'); put(b.pr, r - pad, Y + (h - b.pr.h) / 2); } }
+    if (b.k === 'fb') { let r = R; if (b.a) { rr(r - b.fw, Y, b.fw, h, 36, '#EFF6C9'); put(b.a, r - pad, Y + 28); r -= b.fw + G; } if (b.b) { rr(r - b.fw, Y, b.fw, h, 36, '#DDEBFA'); put(b.b, r - pad, Y + 28); } }
+    if (b.k === 'step') { rr(M, Y, iw, h, 42, '#BECF0E'); put(b.b, R - 54, Y + (h - b.b.h) / 2); }
+    if (b.k === 'team') { font(28); x.fillStyle = '#14284B'; x.direction = 'rtl'; x.textAlign = 'right'; x.fillText('הצוות שלנו', R - 8, Y + 66); let X = R - 230; d.team.forEach((m, i) => { circ(P.av[i], X, Y + 46, 44); font(24); x.fillStyle = '#14284B'; x.textAlign = 'center'; x.fillText(m.n, X, Y + 122); X -= 130; }); }
+    Y += h + G; }); return c; }
+// קובץ PDF של עמוד אחד, בלי ספריות: התמונה של הדף בגודל A4
+const pdf = async c => { const j = new Uint8Array(await (await new Promise(r => c.toBlob(r, 'image/jpeg', .93))).arrayBuffer()), e = new TextEncoder(), P = [], of = []; let n = 0; const w = s => { const b = typeof s === 'string' ? e.encode(s) : s; P.push(b); n += b.length; }, o = (i, s) => { of[i] = n; w(i + ' 0 obj\n' + s); };
+  w('%PDF-1.4\n'); o(1, '<</Type/Catalog/Pages 2 0 R>>\nendobj\n'); o(2, '<</Type/Pages/Kids[3 0 R]/Count 1>>\nendobj\n'); o(3, '<</Type/Page/Parent 2 0 R/MediaBox[0 0 595 842]/Resources<</XObject<</I 4 0 R>>>>/Contents 5 0 R>>\nendobj\n'); o(4, `<</Type/XObject/Subtype/Image/Width ${c.width}/Height ${c.height}/ColorSpace/DeviceRGB/BitsPerComponent 8/Filter/DCTDecode/Length ${j.length}>>\nstream\n`); w(j); w('\nendstream\nendobj\n'); const q = 'q 595 0 0 842 0 0 cm /I Do Q'; o(5, `<</Length ${q.length}>>\nstream\n${q}\nendstream\nendobj\n`); const s = n; w('xref\n0 6\n0000000000 65535 f \n' + [1, 2, 3, 4, 5].map(i => String(of[i]).padStart(10, '0') + ' 00000 n \n').join('') + `trailer<</Size 6/Root 1 0 R>>\nstartxref\n${s}\n%%EOF`); return new Blob(P, { type: 'application/pdf' }); };
+const save = (b, n) => { const a = document.createElement('a'); a.href = URL.createObjectURL(b); a.download = n; document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 60000); };
+(async () => { let d; try { d = read(); } catch (e) { document.getElementById('ok').hidden = true; document.getElementById('er').style.display = 'block'; return; }
+  const id = v => /^[\w-]{1,24}$/.test(v || ''); await Promise.all([document.fonts.load('800 40px Asst', 'אב'), document.fonts.load('400 40px Asst', 'אב')]).catch(() => {});
+  const P = { logo: await img('logo.png'), face: id(d.face) ? await img('i/' + d.face + '.jpg') : null, av: await Promise.all(d.team.map(m => id(m.a) ? img('i/' + m.a + '.jpg') : null)) }, c = draw(d, P); window.CV = c;
+  document.getElementById('who').textContent = d.team.map(m => m.n).join(', '); const im = document.getElementById('pg'); im.src = c.toDataURL('image/jpeg', .9); im.alt = [d.brand, d.idea, d.who && 'בשביל מי: ' + d.who, d.prob && 'הבעיה: ' + d.prob, d.root && 'השורש: ' + d.root, d.step && 'הצעד מחר בבוקר: ' + d.step].filter(Boolean).join('. ');
+  // באייפון פותחים את חלון השיתוף, כי משם שומרים לקבצים או לתמונות. בשאר, הורדה רגילה
+  const ios = /iP(hone|ad|od)/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1), out = async (b, n) => { const f = new File([b], n, { type: b.type }); if (ios && navigator.canShare && navigator.canShare({ files: [f] })) { try { await navigator.share({ files: [f] }); } catch (e) { if (e.name !== 'AbortError') save(b, n); } } else save(b, n); };
+  const B1 = await pdf(c), B2 = await new Promise(r => c.toBlob(r, 'image/png')); document.getElementById('dl').onclick = () => out(B1, 'One Pager.pdf'); document.getElementById('im').onclick = () => out(B2, 'One Pager.png'); })();
+addEventListener('hashchange', () => location.reload());
+</script></body></html>
